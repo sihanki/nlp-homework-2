@@ -1,5 +1,6 @@
 import json
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -273,13 +274,28 @@ class Integration(unittest.TestCase):
                 "description": "Исследование космоса продолжается.",
             },
         )
+        old_text = server.article_text(
+            {
+                "title": "Спутник вышел на орбиту",
+                "description": "Исследование космоса продолжается.",
+            }
+        )
         state = client.state(user_id)
         self.assertTrue(any(item["reasons"][0]["kind"] == "hybrid" for item in state["articles"]))
         with server.db() as connection:
-            article = connection.execute("SELECT embedding_both FROM articles WHERE title LIKE 'Спутник вышел%'").fetchone()
-            filter_vector = connection.execute("SELECT vector FROM filter_embeddings").fetchone()
-        self.assertEqual(len(article["embedding_both"]), MODEL_DIMENSION * 4)
+            article = connection.execute(
+                "SELECT vector,model_name,dimension FROM embeddings WHERE key=? AND model_name=?",
+                (server.embedding_key("passage", old_text), server.MODEL_VERSION),
+            ).fetchone()
+            filter_vector = connection.execute(
+                "SELECT vector,dimension FROM embeddings WHERE key=? AND model_name=?",
+                (server.embedding_key("query", "исследование космоса"), server.MODEL_VERSION),
+            ).fetchone()
+        self.assertEqual(len(article["vector"]), MODEL_DIMENSION * 4)
+        self.assertEqual(article["dimension"], MODEL_DIMENSION)
+        self.assertEqual(article["model_name"], server.MODEL_VERSION)
         self.assertEqual(len(filter_vector["vector"]), MODEL_DIMENSION * 4)
+        self.assertEqual(filter_vector["dimension"], MODEL_DIMENSION)
 
         server.init()
         with server.db() as connection:
@@ -290,12 +306,177 @@ class Integration(unittest.TestCase):
         with patch.object(server, "encoder", side_effect=AssertionError("cache miss")):
             self.assertEqual(state["articles"], client.state(user_id)["articles"])
 
+        new_text = server.article_text(
+            {"title": "Спутник вышел на орбиту", "description": "Изменённый текст"}
+        )
         with server.db() as connection:
             connection.execute("UPDATE posts SET description='Изменённый текст' WHERE title='Спутник вышел на орбиту'")
         self.assertTrue(server.refresh_source(source))
+        client.state(user_id)
         with server.db() as connection:
-            updated = connection.execute("SELECT embedding_both FROM articles WHERE title='Спутник вышел на орбиту'").fetchone()
-        self.assertIsNone(updated["embedding_both"])
+            new_embedding = connection.execute(
+                "SELECT vector FROM embeddings WHERE key=? AND model_name=?",
+                (server.embedding_key("passage", new_text), server.MODEL_VERSION),
+            ).fetchone()
+            old_embedding = connection.execute(
+                "SELECT vector FROM embeddings WHERE key=? AND model_name=?",
+                (server.embedding_key("passage", old_text), server.MODEL_VERSION),
+            ).fetchone()
+        self.assertIsNotNone(new_embedding)
+        self.assertIsNotNone(old_embedding)
+
+    def test_embeddings_are_content_addressed_and_validated(self):
+        client = self.client()
+        user_id = self.create_user(client, "Кэш")
+        client.api(
+            "filters",
+            {
+                "user_id": user_id,
+                "name": "Космос",
+                "kind": "semantic",
+                "query": "космос",
+                "field": "both",
+                "mode": "any",
+                "threshold": 0.78,
+            },
+        )
+        for _ in range(2):
+            client.api(
+                "posts",
+                {
+                    "user_id": user_id,
+                    "title": "Одинаковый текст",
+                    "description": "Одинаковое описание",
+                },
+            )
+        client.state(user_id)
+        text = server.article_text(
+            {"title": "Одинаковый текст", "description": "Одинаковое описание"}
+        )
+        key = server.embedding_key("passage", text)
+        query_key = server.embedding_key("query", "космос")
+        with server.db() as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM embeddings WHERE key=? AND model_name=?",
+                (key, server.MODEL_VERSION),
+            ).fetchone()[0]
+            self.assertEqual(count, 1)
+            self.assertIsNotNone(
+                connection.execute(
+                    "SELECT 1 FROM embeddings WHERE key=? AND model_name=? AND dimension=?",
+                    (query_key, server.MODEL_VERSION, MODEL_DIMENSION),
+                ).fetchone()
+            )
+            connection.execute(
+                "UPDATE embeddings SET dimension=1 WHERE key=? AND model_name=?",
+                (key, server.MODEL_VERSION),
+            )
+        client.state(user_id)
+        with server.db() as connection:
+            repaired = connection.execute(
+                "SELECT dimension FROM embeddings WHERE key=? AND model_name=?",
+                (key, server.MODEL_VERSION),
+            ).fetchone()
+            connection.execute(
+                "UPDATE embeddings SET model_name='legacy-model' WHERE key=? AND model_name=?",
+                (key, server.MODEL_VERSION),
+            )
+        self.assertEqual(repaired["dimension"], MODEL_DIMENSION)
+
+        client.state(user_id)
+        with server.db() as connection:
+            current = connection.execute(
+                "SELECT vector FROM embeddings WHERE key=? AND model_name=?",
+                (key, server.MODEL_VERSION),
+            ).fetchone()
+            legacy = connection.execute(
+                "SELECT vector FROM embeddings WHERE key=? AND model_name='legacy-model'",
+                (key,),
+            ).fetchone()
+        self.assertIsNotNone(current)
+        self.assertIsNotNone(legacy)
+
+    def test_init_migrates_legacy_embedding_storage(self):
+        legacy = Path(self.tmp.name) / "legacy.db"
+        vector = b"\x01\x00\x00\x00" * MODEL_DIMENSION
+        with sqlite3.connect(legacy) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+                CREATE TABLE sources(
+                    id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL,
+                    name TEXT NOT NULL, error TEXT, checked TEXT,
+                    is_default INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE subscriptions(
+                    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                    source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
+                    PRIMARY KEY(user_id, source_id));
+                CREATE TABLE filters(
+                    id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT NOT NULL,
+                    kind TEXT NOT NULL, query TEXT NOT NULL, keywords TEXT,
+                    field TEXT NOT NULL, mode TEXT NOT NULL, threshold REAL NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE articles(
+                    id INTEGER PRIMARY KEY, source_id INTEGER, guid TEXT, title TEXT,
+                    description TEXT, link TEXT, published TEXT,
+                    embedding_title BLOB, embedding_description BLOB,
+                    embedding_both BLOB, embedding_model TEXT,
+                    UNIQUE(source_id, guid));
+                CREATE TABLE posts(
+                    id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                    description TEXT NOT NULL, published TEXT NOT NULL);
+                CREATE TABLE filter_embeddings(
+                    filter_id INTEGER PRIMARY KEY REFERENCES filters(id) ON DELETE CASCADE,
+                    vector BLOB NOT NULL, model TEXT NOT NULL,
+                    dimension INTEGER NOT NULL);
+                """
+            )
+            connection.execute(
+                "INSERT INTO sources(id,url,name) VALUES(1,'internal:test','Тестовый канал')"
+            )
+            connection.execute(
+                """INSERT INTO filters(id,user_id,name,kind,query,field,mode,threshold)
+                   VALUES(1,1,'Космос','semantic','исследование космоса','both','any',0.78)"""
+            )
+            connection.execute(
+                """INSERT INTO articles(id,source_id,guid,title,description,
+                       embedding_title,embedding_description,embedding_both,embedding_model)
+                   VALUES(1,1,'g1','Спутник','Орбита',?,?,?,?)""",
+                (vector, vector, vector, server.MODEL_VERSION),
+            )
+            connection.execute(
+                """INSERT INTO filter_embeddings(filter_id,vector,model,dimension)
+                   VALUES(1,?,?,?)""",
+                (vector, server.MODEL_VERSION, MODEL_DIMENSION),
+            )
+
+        server.DB = legacy
+        server.init()
+
+        expected = {
+            server.embedding_key("passage", "Спутник"),
+            server.embedding_key("passage", "Орбита"),
+            server.embedding_key("passage", "Спутник. Орбита"),
+            server.embedding_key("query", "исследование космоса"),
+        }
+        with server.db() as connection:
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(articles)")
+            }
+            self.assertFalse(columns & set(server.LEGACY_EMBEDDING_COLUMNS))
+            self.assertIsNone(
+                connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='filter_embeddings'"
+                ).fetchone()
+            )
+            rows = connection.execute(
+                "SELECT key,vector,dimension,model_name FROM embeddings"
+            ).fetchall()
+        self.assertEqual({row["key"] for row in rows}, expected)
+        for row in rows:
+            self.assertEqual(len(row["vector"]), MODEL_DIMENSION * 4)
+            self.assertEqual(row["dimension"], MODEL_DIMENSION)
+            self.assertEqual(row["model_name"], server.MODEL_VERSION)
 
 
 if __name__ == "__main__":

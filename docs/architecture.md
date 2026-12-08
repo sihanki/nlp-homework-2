@@ -31,11 +31,11 @@ HTTP RSS/Atom + /test-feed.xml
 - `sources(id, url, name, error, checked, is_default)` — глобальный каталог RSS/Atom.
 - `subscriptions(user_id, source_id)` — подписки профиля.
 - `filters(id, user_id, name, kind, query, keywords, field, mode, threshold, enabled)` — правила профиля. `keywords` используется только для hybrid.
-- `articles(source_id, guid, title, description, link, published, embedding_*)` — нормализованные записи. Дедупликация по `(source_id, guid)`.
+- `articles(source_id, guid, title, description, link, published)` — нормализованные записи. Дедупликация по `(source_id, guid)`.
 - `posts` — исходные записи собственного тестового RSS.
-- `filter_embeddings(filter_id, vector, model, dimension)` — вектор semantic query.
+- `embeddings(id, key, model_name, vector, dimension)` — общий кэш векторов статей и смысловых запросов. `key` — `passage: <текст>` или `query: <текст>`, пара `(key, model_name)` уникальна.
 
-SQLite работает в WAL-режиме. Векторные BLOB — little-endian `float32`; их размер проверяется по `1024 * 4`, а версия модели хранится рядом. Изменение статьи обнуляет три passage-кэша; изменение фильтра удаляет его query-кэш.
+SQLite работает в WAL-режиме. Векторные BLOB — little-endian `float32`; их размер проверяется по `1024 * 4`, а версия модели и размерность хранятся рядом. Кэш адресуется содержимым: изменение текста статьи или запроса создаёт новый ключ, поэтому отдельная инвалидация не нужна, а одинаковые тексты переиспользуют один вектор. Устаревшие ключи не удаляются автоматически.
 
 ## Движки фильтрации
 

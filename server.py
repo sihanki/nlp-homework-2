@@ -97,8 +97,9 @@ def _add_column(connection: sqlite3.Connection, table: str, column: str, definit
 def init() -> None:
     """Create the schema and seed default Russian sources.
 
-    A fresh local database is created on first launch. Existing RSS articles
-    remain compatible when the schema gains a cache column.
+    A fresh local database is created on first launch.  Legacy databases with
+    per-article embedding columns or ``filter_embeddings`` are migrated into
+    the shared ``embeddings`` table in place.
     """
 
     with db() as connection:
@@ -147,10 +148,6 @@ def init() -> None:
                 description TEXT,
                 link TEXT,
                 published TEXT,
-                embedding_title BLOB,
-                embedding_description BLOB,
-                embedding_both BLOB,
-                embedding_model TEXT,
                 UNIQUE(source_id, guid)
             );
             CREATE TABLE IF NOT EXISTS posts(
@@ -159,25 +156,19 @@ def init() -> None:
                 description TEXT NOT NULL,
                 published TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS filter_embeddings(
-                filter_id INTEGER PRIMARY KEY REFERENCES filters(id) ON DELETE CASCADE,
+            CREATE TABLE IF NOT EXISTS embeddings(
+                id INTEGER PRIMARY KEY,
+                key TEXT NOT NULL,
+                model_name TEXT NOT NULL,
                 vector BLOB NOT NULL,
-                model TEXT NOT NULL,
-                dimension INTEGER NOT NULL
+                dimension INTEGER NOT NULL,
+                UNIQUE(key, model_name)
             );
             """
         )
         _add_column(connection, "sources", "is_default", "INTEGER NOT NULL DEFAULT 0")
-        _add_column(connection, "articles", "embedding_title", "BLOB")
-        _add_column(connection, "articles", "embedding_description", "BLOB")
-        _add_column(connection, "articles", "embedding_both", "BLOB")
-        _add_column(connection, "articles", "embedding_model", "TEXT")
         _add_column(connection, "filters", "keywords", "TEXT")
-        connection.execute(
-            """UPDATE articles SET embedding_title=NULL,embedding_description=NULL,
-               embedding_both=NULL,embedding_model=NULL WHERE embedding_model<>?""",
-            (MODEL_VERSION,),
-        )
+        _migrate_legacy_embeddings(connection)
 
         connection.execute(
             "INSERT OR IGNORE INTO sources(id,url,name,is_default) "
@@ -446,13 +437,7 @@ def _refresh_source(source: dict) -> bool:
                         title=excluded.title,
                         description=excluded.description,
                         link=excluded.link,
-                        published=excluded.published,
-                        embedding_title=CASE WHEN articles.title IS excluded.title
-                            THEN articles.embedding_title END,
-                        embedding_description=CASE WHEN articles.description IS excluded.description
-                            THEN articles.embedding_description END,
-                        embedding_both=CASE WHEN articles.title IS excluded.title
-                            AND articles.description IS excluded.description THEN articles.embedding_both END
+                        published=excluded.published
                     """,
                     (
                         source["id"],
@@ -540,6 +525,125 @@ def blob_vector(value: bytes | None) -> np.ndarray | None:
 
 
 
+LEGACY_EMBEDDING_COLUMNS = (
+    "embedding_title",
+    "embedding_description",
+    "embedding_both",
+    "embedding_model",
+)
+
+
+
+def embedding_key(prefix: str, text: str) -> str:
+    """Return the content-addressed key used for query and passage vectors."""
+
+    return f"{prefix}: {text}"
+
+
+
+def get_embedding(
+    connection: sqlite3.Connection,
+    key: str,
+    model_name: str = MODEL_VERSION,
+) -> np.ndarray | None:
+    row = connection.execute(
+        "SELECT vector,dimension FROM embeddings WHERE key=? AND model_name=?",
+        (key, model_name),
+    ).fetchone()
+    if not row or row["dimension"] != MODEL_DIMENSION:
+        return None
+    return blob_vector(row["vector"])
+
+
+
+def put_embedding(
+    connection: sqlite3.Connection,
+    key: str,
+    vector: np.ndarray,
+    model_name: str = MODEL_VERSION,
+) -> None:
+    connection.execute(
+        """INSERT INTO embeddings(key,model_name,vector,dimension) VALUES(?,?,?,?)
+           ON CONFLICT(key,model_name) DO UPDATE SET
+               vector=excluded.vector,dimension=excluded.dimension""",
+        (key, model_name, vector_blob(vector), MODEL_DIMENSION),
+    )
+
+
+
+def _migrate_legacy_embeddings(connection: sqlite3.Connection) -> None:
+    """Move legacy article/filter vectors into ``embeddings`` and drop old storage.
+
+    The migration is idempotent: once the legacy columns and table are gone,
+    subsequent calls do nothing.  Keys are rebuilt from the current texts, which
+    is safe because the previous code invalidated vectors whenever a text
+    changed.
+    """
+
+    columns = _columns(connection, "articles")
+    if "embedding_model" in columns:
+        fields = [
+            field
+            for field in ("title", "description", "both")
+            if f"embedding_{field}" in columns
+        ]
+        selected = ", ".join(
+            ["id", "title", "description"] + [f"embedding_{field}" for field in fields]
+        )
+        rows = connection.execute(
+            f"SELECT {selected} FROM articles WHERE embedding_model=?",
+            (MODEL_VERSION,),
+        ).fetchall()
+        for row in rows:
+            texts = {
+                "title": row["title"] or "",
+                "description": row["description"] or "",
+                "both": article_text(dict(row)),
+            }
+            for field in fields:
+                vector = row[f"embedding_{field}"]
+                if vector and len(vector) == MODEL_DIMENSION * 4:
+                    connection.execute(
+                        """INSERT OR IGNORE INTO embeddings(key,model_name,vector,dimension)
+                           VALUES(?,?,?,?)""",
+                        (
+                            embedding_key("passage", texts[field]),
+                            MODEL_VERSION,
+                            vector,
+                            MODEL_DIMENSION,
+                        ),
+                    )
+        for column in LEGACY_EMBEDDING_COLUMNS:
+            if column in _columns(connection, "articles"):
+                connection.execute(f"ALTER TABLE articles DROP COLUMN {column}")
+
+    legacy_filters = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='filter_embeddings'"
+    ).fetchone()
+    if legacy_filters:
+        rows = connection.execute(
+            """SELECT filters.query AS query,filter_embeddings.vector AS vector
+               FROM filter_embeddings
+               JOIN filters ON filters.id=filter_embeddings.filter_id
+               WHERE filter_embeddings.model=? AND filter_embeddings.dimension=?
+                 AND length(filter_embeddings.vector)=?""",
+            (MODEL_VERSION, MODEL_DIMENSION, MODEL_DIMENSION * 4),
+        ).fetchall()
+        for row in rows:
+            connection.execute(
+                """INSERT OR IGNORE INTO embeddings(key,model_name,vector,dimension)
+                   VALUES(?,?,?,?)""",
+                (
+                    embedding_key("query", row["query"]),
+                    MODEL_VERSION,
+                    row["vector"],
+                    MODEL_DIMENSION,
+                ),
+            )
+        connection.execute("DROP TABLE filter_embeddings")
+
+
+
 def _article_field_text(row, field: str) -> str:
     if field == "both":
         return article_text(dict(row))
@@ -548,7 +652,7 @@ def _article_field_text(row, field: str) -> str:
 
 
 def ensure_semantic_cache(rows, rules):
-    """Fill SQLite vector caches and return vectors keyed by article/filter id."""
+    """Fill the shared vector cache and return vectors keyed by article/filter id."""
 
     semantic_rules = [
         rule for rule in rules if rule["enabled"] and rule["kind"] in SEMANTIC_KINDS
@@ -557,74 +661,59 @@ def ensure_semantic_cache(rows, rules):
         return {}, {}
 
     query_vectors = {}
-    missing_queries = []
+    article_vectors = {}
+    missing_queries = {}
+    missing_articles = {}
+    required_fields = {rule["field"] for rule in semantic_rules}
+
     with db() as connection:
         for rule in semantic_rules:
-            cached = connection.execute(
-                """SELECT vector,model,dimension FROM filter_embeddings
-                   JOIN filters ON filters.id=filter_embeddings.filter_id
-                   WHERE filter_id=? AND filters.query=? AND filters.kind=?""",
-                (rule["id"], rule["query"], rule["kind"]),
-            ).fetchone()
-            vector = (
-                blob_vector(cached["vector"])
-                if cached and cached["model"] == MODEL_VERSION and cached["dimension"] == MODEL_DIMENSION
-                else None
-            )
+            key = embedding_key("query", rule["query"])
+            vector = get_embedding(connection, key)
             if vector is None:
-                missing_queries.append(rule)
+                missing_queries.setdefault(key, rule["query"])
             else:
                 query_vectors[rule["id"]] = vector
 
-    if missing_queries:
-        vectors = encoder().encode(
-            [rule["query"] for rule in missing_queries], "query"
-        )
-        with db() as connection:
-            for rule, vector in zip(missing_queries, vectors):
-                connection.execute(
-                    """
-                    INSERT INTO filter_embeddings(filter_id,vector,model,dimension)
-                    SELECT id,?,?,? FROM filters WHERE id=? AND query=? AND kind=?
-                    ON CONFLICT(filter_id) DO UPDATE SET
-                        vector=excluded.vector,model=excluded.model,dimension=excluded.dimension
-                    """,
-                    (
-                        vector_blob(vector), MODEL_VERSION, MODEL_DIMENSION,
-                        rule["id"], rule["query"], rule["kind"],
-                    ),
-                )
-                query_vectors[rule["id"]] = vector
-
-    required_fields = {rule["field"] for rule in semantic_rules}
-    article_vectors = {}
-    missing = []
-    for row in rows:
-        vectors = {}
-        for field in required_fields:
-            column = f"embedding_{field}"
-            vector = (
-                blob_vector(row[column])
-                if row[column] and row["embedding_model"] == MODEL_VERSION
-                else None
-            )
-            if vector is None:
-                missing.append((row, field))
-            else:
+        for row in rows:
+            vectors = {}
+            for field in required_fields:
+                key = embedding_key("passage", _article_field_text(row, field))
+                vector = get_embedding(connection, key)
+                if vector is None:
+                    missing_articles.setdefault(key, _article_field_text(row, field))
                 vectors[field] = vector
-        article_vectors[row["id"]] = vectors
+            article_vectors[row["id"]] = vectors
 
-    if missing:
-        texts = [_article_field_text(row, field) for row, field in missing]
-        vectors = encoder().embed_passages(texts)
+    computed_queries = {}
+    if missing_queries:
+        keys = list(missing_queries)
+        vectors = encoder().encode([missing_queries[key] for key in keys], "query")
         with db() as connection:
-            for (row, field), vector in zip(missing, vectors):
-                connection.execute(
-                    f"""UPDATE articles SET embedding_{field}=?,embedding_model=?
-                        WHERE id=? AND title IS ? AND description IS ?""",
-                    (vector_blob(vector), MODEL_VERSION, row["id"], row["title"], row["description"]),
-                )
-                article_vectors[row["id"]][field] = vector
+            for key, vector in zip(keys, vectors):
+                put_embedding(connection, key, vector)
+                computed_queries[key] = vector
+
+    computed_articles = {}
+    if missing_articles:
+        keys = list(missing_articles)
+        vectors = encoder().embed_passages([missing_articles[key] for key in keys])
+        with db() as connection:
+            for key, vector in zip(keys, vectors):
+                put_embedding(connection, key, vector)
+                computed_articles[key] = vector
+
+    for rule in semantic_rules:
+        key = embedding_key("query", rule["query"])
+        if key in computed_queries:
+            query_vectors[rule["id"]] = computed_queries[key]
+
+    for row in rows:
+        vectors = article_vectors[row["id"]]
+        for field in required_fields:
+            if vectors[field] is None:
+                key = embedding_key("passage", _article_field_text(row, field))
+                vectors[field] = computed_articles.get(key)
 
     return article_vectors, query_vectors
 
@@ -924,7 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
             "model": {
                 "name": "multilingual-e5-large",
                 "runtime": "ONNX Runtime",
-                "cache": "SQLite: articles + filter_embeddings",
+                "cache": "SQLite: embeddings(key, model_name)",
                 "version": MODEL_VERSION,
             },
         }
@@ -1056,7 +1145,6 @@ class Handler(BaseHTTPRequestHandler):
                                 """,
                                 columns,
                             )
-                        connection.execute("DELETE FROM filter_embeddings WHERE filter_id=?", (filter_id,))
                 return self.send(200, {"ok": True})
 
             if path == "/api/filter/delete":
