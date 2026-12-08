@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Радар — архитектура и защита</title>
+    <link rel="icon" href="/brand.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/presentation.js" defer></script>
+  </head>
+  <body class="deck">
+    <header class="deck-bar">
+      <a href="/" class="deck-brand"
+        ><img src="/brand.svg" width="32" height="32" alt="" /> радар.</a
+      ><span>ПРОЕКТ №2 / АРХИТЕКТУРА</span
+      ><a class="button compact" href="/">Открыть приложение ↗</a>
+    </header>
+    <main class="deck-main">
+      <section
+        class="slide slide-cover"
+        id="1"
+        aria-labelledby="slide-1"
+        tabindex="-1"
+      >
+        <span class="eyebrow">ПРОЕКТ №2 · RSS / ATOM</span>
+        <h1 id="slide-1">Новости по вашим правилам<span>.</span></h1>
+        <p>
+          Многопользовательский агрегатор, который оставляет только подходящие
+          новости и объясняет каждое совпадение.
+        </p>
+        <div class="deck-labels">
+          <span>Ключевые слова</span><span>multilingual-e5-small</span
+          ><span>Гибрид AND</span><span>Профили без аутентификации</span>
+        </div>
+      </section>
+      <section class="slide" id="2" aria-labelledby="slide-2" tabindex="-1">
+        <span class="eyebrow">01 / АРХИТЕКТУРА</span>
+        <h1 id="slide-2">От источника до личной ленты</h1>
+        <p>
+          Источники и статьи общие, а подписки и фильтры изолированы по профилю.
+          Профиль выбирается в шапке приложения.
+        </p>
+        <ol class="pipeline">
+          <li>
+            <b>RSS / Atom</b
+            ><small>РИА, ТАСС, Коммерсантъ, РБК, Интерфакс и свой XML</small>
+          </li>
+          <li>
+            <b>Сборщик</b><small>Фоновая проверка каждые 30 секунд</small>
+          </li>
+          <li>
+            <b>SQLite</b><small>Дедупликация, статьи и кэш векторов</small>
+          </li>
+          <li>
+            <b>JSON API → UI</b><small>Фильтры → причины → карточки</small>
+          </li>
+        </ol>
+        <div class="slide-note">
+          Браузер опрашивает API каждые 5 секунд. Публикация из интерфейса
+          проходит через RSS XML и тот же parser, что и внешняя статья.
+        </div>
+      </section>
+      <section class="slide" id="3" aria-labelledby="slide-3" tabindex="-1">
+        <span class="eyebrow">02 / КЛЮЧЕВЫЕ СЛОВА</span>
+        <h1 id="slide-3">Точное совпадение</h1>
+        <div class="slide-grid">
+          <div>
+            <p>
+              Слова и фразы задаются через запятую. Ищем в заголовке, описании
+              или обоих полях. Внутри фильтра — «любое» или «все», между
+              включёнными фильтрами — «или».
+            </p>
+            <div class="slide-note">
+              Unicode NFKC, регистр не учитывается, «ё» равно «е». Лемматизации
+              нет: разные словоформы задаются явно.
+            </div>
+          </div>
+          <div class="deck-example">
+            <span class="eyebrow">ТЕХНИЧЕСКОЕ ОБЪЯСНЕНИЕ</span>
+            <h2>нейросеть</h2>
+            <p>
+              Показываем имя фильтра, найденное слово, поле и фрагмент исходного
+              RSS-описания.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section class="slide" id="4" aria-labelledby="slide-4" tabindex="-1">
+        <span class="eyebrow">03 / НЕЙРОСЕТЕВАЯ СЕМАНТИКА</span>
+        <h1 id="slide-4">multilingual-e5-small: нейросетевая семантика</h1>
+        <ol class="pipeline compact-pipeline">
+          <li><b>query / passage</b><small>E5-префиксы</small></li>
+          <li><b>ONNX Runtime</b><small>CPU, 384 измерения</small></li>
+          <li><b>Mean pooling</b><small>Нормированный embedding</small></li>
+          <li><b>Косинус</b><small>score ≥ threshold</small></li>
+        </ol>
+        <div class="deck-example">
+          <span class="eyebrow">КЭШ</span>
+          <h2>SQLite, не векторная БД</h2>
+          <p>
+            Векторы статей и запросов храним как BLOB в SQLite. При текущих
+            лимитах выдачи до 1000 статей на профиль полный пересчёт/сравнение в
+            памяти проще, дешевле и прозрачно. Vector DB понадобится при
+            миллионах статей, ANN-поиске и горизонтальном масштабировании.
+          </p>
+        </div>
+      </section>
+      <section class="slide" id="5" aria-labelledby="slide-5" tabindex="-1">
+        <span class="eyebrow">04 / ГИБРИД</span>
+        <h1 id="slide-5">Слово и смысл одновременно</h1>
+        <div class="slide-grid">
+          <div class="deck-example">
+            <span class="eyebrow">КЛЮЧИ</span>
+            <h2>ИИ, нейросеть, LLM</h2>
+            <p>
+              Точный движок показывает фрагмент и не пропускает случайное
+              семантическое сходство.
+            </p>
+          </div>
+          <div class="deck-example">
+            <span class="eyebrow">ТЕМА</span>
+            <h2>Разработка ИИ</h2>
+            <p>
+              multilingual-e5-small отсеивает нерелевантное упоминание. Политика
+              гибрида — AND.
+            </p>
+          </div>
+        </div>
+        <div class="slide-note">
+          В статье отображаются оба доказательства: совпавший ключ и
+          score/порог/модель. Это позволяет объяснить результат на защите.
+        </div>
+      </section>
+      <section class="slide" id="6" aria-labelledby="slide-6" tabindex="-1">
+        <span class="eyebrow">05 / ЭКСПЕРИМЕНТ</span>
+        <h1 id="slide-6">Порог выбран на реальных RSS</h1>
+        <p>
+          96 статей из шести публичных российских RSS, ручная разметка двух тем,
+          разбиение dev/test без пересечения статей. Код и snapshot находятся в
+          <code>experiments/</code>.
+        </p>
+        <div class="slide-grid">
+          <div class="deck-example">
+            <span class="eyebrow">DEV</span>
+            <h2>semantic 0.84</h2>
+            <p>
+              Гибрид AND 0.80. Перебор от 0.10 до 1.00 с шагом 0.01; критерий —
+              максимальный микро-F1 на dev.
+            </p>
+          </div>
+          <div class="deck-example">
+            <span class="eyebrow">TEST</span>
+            <h2>hybrid F1 0.880</h2>
+            <p>
+              Keyword: 0.846, semantic: 0.480, hybrid: 0.880. Это пилотная
+              оценка, а не универсальная гарантия.
+            </p>
+          </div>
+        </div>
+        <div class="slide-note">
+          Повтор запускается без сети:
+          <code>.venv/bin/python -B experiments/evaluate.py</code>.
+        </div>
+      </section>
+      <section class="slide" id="7" aria-labelledby="slide-7" tabindex="-1">
+        <span class="eyebrow">06 / ПРОФИЛИ</span>
+        <h1 id="slide-7">Быстро переключаем пользователей</h1>
+        <p>
+          Весь интерфейс находится на одной странице: профиль выбирается в
+          sticky-header, рядом — кнопка создания нового. Нет логина, паролей и
+          кода аутентификации.
+        </p>
+        <div class="slide-grid">
+          <div class="deck-example">
+            <span class="eyebrow">ПРОФИЛЬ А</span>
+            <h2>Редактор науки</h2>
+            <p>Свои источники и правила по ИИ.</p>
+          </div>
+          <div class="deck-example">
+            <span class="eyebrow">ПРОФИЛЬ Б</span>
+            <h2>Редактор спорта</h2>
+            <p>Независимые подписки и фильтры.</p>
+          </div>
+        </div>
+        <div class="slide-note">
+          Профили — локальная функция демонстрации, а не граница безопасности:
+          установка предназначена для ноутбука на защите.
+        </div>
+      </section>
+      <section class="slide" id="8" aria-labelledby="slide-8" tabindex="-1">
+        <span class="eyebrow">07 / ЖИВАЯ ДЕМОНСТРАЦИЯ</span>
+        <h1 id="slide-8">Проверяем с человеком из зала</h1>
+        <ol class="demo-list">
+          <li>Создать профиль и показать пять каналов по умолчанию.</li>
+          <li>
+            Добавить keyword-фильтр, опубликовать статью в тестовый RSS,
+            раскрыть «Почему в ленте».
+          </li>
+          <li>
+            Добавить semantic-фильтр с порогом 0.84 и hybrid с ключами и темой.
+          </li>
+          <li>Переключить профиль и показать независимость настроек.</li>
+          <li>
+            Вставить ссылку преподавателя, сохранить подписку, перезапустить
+            сервис и дождаться новости.
+          </li>
+        </ol>
+        <a class="button primary" href="/">Перейти к демонстрации →</a>
+      </section>
+    </main>
+    <footer class="deck-controls" hidden>
+      <button class="button" id="prev" type="button">← Назад</button
+      ><span id="slide-count" role="status"></span
+      ><button class="button" id="next" type="button">Дальше →</button>
+    </footer>
+  </body>
+</html>

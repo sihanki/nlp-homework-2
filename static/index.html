@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f7fb" />
+    <meta
+      name="description"
+      content="RSS Radar — личная лента новостей по вашим правилам"
+    />
+    <title>Радар — личная RSS-лента</title>
+    <link rel="icon" href="/brand.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body class="app-shell">
+    <a class="skip-link" href="#content">Перейти к содержимому</a>
+
+    <header class="app-header">
+      <a class="brand" href="/" aria-label="Радар — моя лента">
+        <img src="/brand.svg" alt="" width="38" height="38" />
+        <span
+          >радар<span class="brand-period">.</span
+          ><small>RSS · ФИЛЬТРЫ · СМЫСЛ</small></span
+        >
+      </a>
+      <div class="profile-control" aria-label="Рабочий профиль">
+        <label for="user-select">Профиль</label>
+        <div class="profile-row">
+          <select id="user-select" aria-label="Выбрать профиль" disabled>
+            <option>Загружаем…</option>
+          </select>
+          <button
+            id="add-user"
+            class="button compact primary icon-only"
+            type="button"
+            aria-label="Добавить профиль"
+            title="Добавить профиль"
+          >
+            <i data-icon="plus"></i>
+          </button>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span
+          class="live-state"
+          id="live-state"
+          role="status"
+          data-status="connecting"
+          ><span class="live-dot"></span
+          ><span id="live-label">Подключение</span></span
+        >
+        <button
+          class="button compact header-refresh"
+          type="button"
+          data-action="refresh"
+          aria-label="Обновить источники"
+        >
+          <i data-icon="refresh"></i><span>Обновить</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="content" class="content" tabindex="-1">
+      <div class="loading"><span class="spinner"></span>Загружаем Радар…</div>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <dialog id="user-dialog" class="dialog-card" aria-labelledby="user-title">
+      <span class="feature-icon purple"><i data-icon="user"></i></span>
+      <h2 id="user-title">Новый профиль</h2>
+      <p>
+        Профиль хранит собственные фильтры и подписки. Пароль и ключи не нужны.
+      </p>
+      <form id="user-form" class="dialog-form">
+        <label
+          >Имя профиля<input
+            name="name"
+            maxlength="60"
+            placeholder="Например, Редактор науки"
+            required
+            autofocus
+        /></label>
+        <p class="inline-error" data-form-error hidden></p>
+        <div class="dialog-actions">
+          <button class="button" type="button" data-action="close-user">
+            Отмена</button
+          ><button class="button primary">Создать</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
+      id="confirm-dialog"
+      class="dialog-card"
+      aria-labelledby="confirm-title"
+    >
+      <span class="feature-icon purple" id="confirm-icon"></span>
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-description"></p>
+      <p id="confirm-error" class="inline-error" hidden></p>
+      <div class="dialog-actions">
+        <button id="confirm-cancel" class="button" type="button">Отмена</button>
+        <button id="confirm-action" class="button primary" type="button">
+          Подтвердить
+        </button>
+      </div>
+    </dialog>
+  </body>
+</html>
