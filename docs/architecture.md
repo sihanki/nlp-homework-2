@@ -35,7 +35,7 @@ HTTP RSS/Atom + /test-feed.xml
 - `posts` — исходные записи собственного тестового RSS.
 - `filter_embeddings(filter_id, vector, model, dimension)` — вектор semantic query.
 
-SQLite работает в WAL-режиме. Векторные BLOB — little-endian `float32`; их размер проверяется по `384 * 4`, а версия модели хранится рядом. Изменение статьи обнуляет три passage-кэша; изменение фильтра удаляет его query-кэш.
+SQLite работает в WAL-режиме. Векторные BLOB — little-endian `float32`; их размер проверяется по `1024 * 4`, а версия модели хранится рядом. Изменение статьи обнуляет три passage-кэша; изменение фильтра удаляет его query-кэш.
 
 ## Движки фильтрации
 
@@ -45,13 +45,13 @@ SQLite работает в WAL-режиме. Векторные BLOB — little-
 
 ### Semantic
 
-Используется `Xenova/multilingual-e5-small` из репозитория `Xenova/multilingual-e5-small`, квантованный ONNX-файл и `tokenizer.json`. `engine.E5Encoder`:
+Используется `Xenova/multilingual-e5-large` (ONNX-конверсия весов `intfloat/multilingual-e5-large`), квантованный ONNX-файл и `tokenizer.json`. `engine.E5Encoder`:
 
 1. добавляет `query:` или `passage:`;
 2. токенизирует с ограничением 512 токенов;
 3. запускает ONNX Runtime на CPU батчами максимум по 8;
 4. делает mean pooling с attention mask;
-5. L2-нормирует 384-мерный вектор;
+5. L2-нормирует 1024-мерный вектор;
 6. считает dot product, равный cosine similarity для нормированных векторов.
 
 Для `field=both` passage — `title + ". " + description`; для отдельных полей кэшируется отдельный текст. Причина содержит запрос, поле, score, threshold, model и model version.
@@ -66,8 +66,8 @@ SQLite работает в WAL-режиме. Векторные BLOB — little-
 
 В UI и сервере используются стартовые пороги, полученные экспериментом:
 
-- semantic: `0.84`;
-- hybrid: `0.80`.
+- semantic: `0.78`;
+- hybrid: `0.77`.
 
 Эксперимент не маскирует ограничения: 96 статей из шести RSS, две размеченные темы и один разметчик — это пилот. Полная методика, snapshot, метки, перебор и метрики лежат в `experiments/report.md`. Порог следует заново подобрать при изменении модели, источников, поля или тематики.
 

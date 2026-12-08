@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import numpy as np
 
-from engine import MODEL_NAME, MODEL_VERSION, article_text, encoder, keyword_evidence
+from engine import ARTIFACTS, MODEL_NAME, MODEL_VERSION, article_text, encoder, keyword_evidence
 
 SPLITS = ("dev", "test")
 MODES = ("keyword", "semantic", "hybrid")
@@ -268,7 +268,7 @@ def main() -> None:
                 raise ValueError(f"{split}/{topic}: нужны примеры обоих классов")
 
     model = encoder()
-    model_paths = ["tokenizer.json", "onnx/model_quantized.onnx"]
+    model_paths = list(ARTIFACTS)
     for relative in model_paths:
         path = model.model_dir / relative
         if not path.is_file() or path.stat().st_size == 0:

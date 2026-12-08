@@ -1,7 +1,7 @@
 """Explainable keyword, semantic and hybrid filtering.
 
-The semantic engine uses the ONNX export of multilingual-e5-small.  Model
-files are downloaded lazily into ``models/multilingual-e5-small`` on the first
+The semantic engine uses the ONNX export of multilingual-e5-large.  Model
+files are downloaded lazily into ``models/multilingual-e5-large`` on the first
 semantic request, so a keyword-only installation remains usable offline.
 """
 
@@ -21,21 +21,32 @@ from typing import Iterable
 import certifi
 import numpy as np
 
-MODEL_NAME = "multilingual-e5-small · ONNX"
-MODEL_REPOSITORY = "Xenova/multilingual-e5-small"
-MODEL_REVISION = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
-MODEL_VERSION = f"multilingual-e5-small-int8:{MODEL_REVISION[:8]}:v1"
-MODEL_DIMENSION = 384
+MODEL_NAME = "multilingual-e5-large · ONNX"
+MODEL_REPOSITORY = "Xenova/multilingual-e5-large"
+MODEL_REVISION = "00fc3aeb3dbb95842de2ac1961d33c6319acf57b"
+MODEL_VERSION = f"multilingual-e5-large-int8:{MODEL_REVISION[:8]}:v1"
+MODEL_DIMENSION = 1024
 MAX_LENGTH = 512
 BATCH_SIZE = 8
 ARTIFACTS = {
-    "tokenizer.json": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
-    "onnx/model_quantized.onnx": "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+    "tokenizer.json": "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626",
+    "onnx/model_quantized.onnx": "0a8d65db9a36f810ba5da15249f13145fcdc7890e6656f1fd38cd8b7c4db1fca",
 }
 
 
 class SemanticModelError(RuntimeError):
     """Raised when the ONNX model or its runtime cannot be loaded."""
+
+
+
+def file_sha256(path: Path) -> str:
+    """Return a SHA-256 digest without loading a large model file into memory."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        while chunk := file.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 
@@ -95,7 +106,7 @@ class E5Encoder:
         destination = self.model_dir / relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.is_file() and destination.stat().st_size > 0:
-            digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+            digest = file_sha256(destination)
             if digest != ARTIFACTS[relative_path]:
                 raise SemanticModelError(f"Контрольная сумма модели не совпала: {relative_path}")
             return destination
@@ -115,7 +126,7 @@ class E5Encoder:
                     while chunk := response.read(1024 * 1024):
                         temporary.write(chunk)
                 temporary.flush()
-                digest = hashlib.sha256(temporary_path.read_bytes()).hexdigest()
+                digest = file_sha256(temporary_path)
                 if digest != ARTIFACTS[relative_path]:
                     raise SemanticModelError(f"Контрольная сумма модели не совпала: {relative_path}")
                 temporary_path.replace(destination)
@@ -152,7 +163,7 @@ class E5Encoder:
             self._tokenizer = None
             self._session = None
             raise SemanticModelError(
-                "Не удалось загрузить multilingual-e5-small (ONNX). "
+                "Не удалось загрузить multilingual-e5-large (ONNX). "
                 "Проверьте доступ к Hugging Face и перезапустите сервер."
             ) from exc
 
@@ -217,7 +228,7 @@ class E5Encoder:
 def encoder(model_dir: str | None = None) -> E5Encoder:
     """Return the process-wide lazy encoder."""
 
-    base = Path(model_dir or Path(__file__).resolve().parent / "models" / "multilingual-e5-small")
+    base = Path(model_dir or Path(__file__).resolve().parent / "models" / "multilingual-e5-large")
     return E5Encoder(base)
 
 

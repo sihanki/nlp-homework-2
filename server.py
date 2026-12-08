@@ -55,7 +55,7 @@ REFRESH_REQUESTED = threading.Event()
 MAX_FEED_BYTES = 2_000_000
 MAX_REQUEST_BYTES = 100_000
 SEMANTIC_KINDS = ("semantic", "hybrid")
-DEFAULT_THRESHOLDS = {"semantic": 0.84, "hybrid": 0.80}
+DEFAULT_THRESHOLDS = {"semantic": 0.78, "hybrid": 0.77}
 
 DEFAULT_SOURCES = (
     ("https://ria.ru/export/rss2/archive/index.xml", "РИА Новости"),
@@ -922,7 +922,7 @@ class Handler(BaseHTTPRequestHandler):
             "semantic_error": semantic_error,
             "thresholds": DEFAULT_THRESHOLDS,
             "model": {
-                "name": "multilingual-e5-small",
+                "name": "multilingual-e5-large",
                 "runtime": "ONNX Runtime",
                 "cache": "SQLite: articles + filter_embeddings",
                 "version": MODEL_VERSION,

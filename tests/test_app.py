@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
-from engine import match
+from engine import MODEL_DIMENSION, match
 
 
 def rule(**overrides):
@@ -19,7 +19,7 @@ def rule(**overrides):
         "keywords": None,
         "field": "both",
         "mode": "any",
-        "threshold": 0.84,
+        "threshold": 0.78,
     }
     value.update(overrides)
     return value
@@ -47,7 +47,7 @@ class Engines(unittest.TestCase):
             name="Космос",
             kind="semantic",
             query="космос",
-            threshold=0.84,
+            threshold=0.78,
         )
         self.assertIsNotNone(
             match({"title": "Ракета вывела спутник на орбиту", "description": ""}, semantic)
@@ -60,7 +60,7 @@ class Engines(unittest.TestCase):
             kind="hybrid",
             query="разработка технологий искусственного интеллекта",
             keywords="ИИ",
-            threshold=0.80,
+            threshold=0.77,
         )
         self.assertIsNotNone(
             match(
@@ -262,7 +262,7 @@ class Integration(unittest.TestCase):
                 "keywords": "спутник",
                 "field": "both",
                 "mode": "any",
-                "threshold": 0.80,
+                "threshold": 0.77,
             },
         )
         client.api(
@@ -278,8 +278,8 @@ class Integration(unittest.TestCase):
         with server.db() as connection:
             article = connection.execute("SELECT embedding_both FROM articles WHERE title LIKE 'Спутник вышел%'").fetchone()
             filter_vector = connection.execute("SELECT vector FROM filter_embeddings").fetchone()
-        self.assertEqual(len(article["embedding_both"]), 384 * 4)
-        self.assertEqual(len(filter_vector["vector"]), 384 * 4)
+        self.assertEqual(len(article["embedding_both"]), MODEL_DIMENSION * 4)
+        self.assertEqual(len(filter_vector["vector"]), MODEL_DIMENSION * 4)
 
         server.init()
         with server.db() as connection:

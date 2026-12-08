@@ -29,7 +29,7 @@
           новости и объясняет каждое совпадение.
         </p>
         <div class="deck-labels">
-          <span>Ключевые слова</span><span>multilingual-e5-small</span
+          <span>Ключевые слова</span><span>multilingual-e5-large</span
           ><span>Гибрид AND</span><span>Профили без аутентификации</span>
         </div>
       </section>
@@ -87,10 +87,10 @@
       </section>
       <section class="slide" id="4" aria-labelledby="slide-4" tabindex="-1">
         <span class="eyebrow">03 / НЕЙРОСЕТЕВАЯ СЕМАНТИКА</span>
-        <h1 id="slide-4">multilingual-e5-small: нейросетевая семантика</h1>
+        <h1 id="slide-4">multilingual-e5-large: нейросетевая семантика</h1>
         <ol class="pipeline compact-pipeline">
           <li><b>query / passage</b><small>E5-префиксы</small></li>
-          <li><b>ONNX Runtime</b><small>CPU, 384 измерения</small></li>
+          <li><b>ONNX Runtime</b><small>CPU, 1024 измерения</small></li>
           <li><b>Mean pooling</b><small>Нормированный embedding</small></li>
           <li><b>Косинус</b><small>score ≥ threshold</small></li>
         </ol>
@@ -121,7 +121,7 @@
             <span class="eyebrow">ТЕМА</span>
             <h2>Разработка ИИ</h2>
             <p>
-              multilingual-e5-small отсеивает нерелевантное упоминание. Политика
+              multilingual-e5-large отсеивает нерелевантное упоминание. Политика
               гибрида — AND.
             </p>
           </div>
@@ -142,17 +142,17 @@
         <div class="slide-grid">
           <div class="deck-example">
             <span class="eyebrow">DEV</span>
-            <h2>semantic 0.84</h2>
+            <h2>semantic 0.78</h2>
             <p>
-              Гибрид AND 0.80. Перебор от 0.10 до 1.00 с шагом 0.01; критерий —
+              Гибрид AND 0.77. Перебор от 0.10 до 1.00 с шагом 0.01; критерий —
               максимальный микро-F1 на dev.
             </p>
           </div>
           <div class="deck-example">
             <span class="eyebrow">TEST</span>
-            <h2>hybrid F1 0.880</h2>
+            <h2>hybrid F1 0.846</h2>
             <p>
-              Keyword: 0.846, semantic: 0.480, hybrid: 0.880. Это пилотная
+              Keyword: 0.846, semantic: 0.500, hybrid: 0.846. Это пилотная
               оценка, а не универсальная гарантия.
             </p>
           </div>
@@ -197,7 +197,7 @@
             раскрыть «Почему в ленте».
           </li>
           <li>
-            Добавить semantic-фильтр с порогом 0.84 и hybrid с ключами и темой.
+            Добавить semantic-фильтр с порогом 0.78 и hybrid с ключами и темой.
           </li>
           <li>Переключить профиль и показать независимость настроек.</li>
           <li>

@@ -4,7 +4,7 @@
 
 ## Повторить расчёт без сети
 
-Из корня `rss-radar` с зависимостями проекта и уже скачанными `models/multilingual-e5-small/tokenizer.json` и `models/multilingual-e5-small/onnx/model_quantized.onnx`:
+Из корня `rss-radar` с зависимостями проекта и уже скачанными `models/multilingual-e5-large/tokenizer.json` и `models/multilingual-e5-large/onnx/model_quantized.onnx`:
 
 ```sh
 .venv/bin/python -B experiments/evaluate.py
