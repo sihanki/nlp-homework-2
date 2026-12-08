@@ -20,7 +20,16 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import numpy as np
 
-from engine import ARTIFACTS, MODEL_NAME, MODEL_VERSION, article_text, encoder, keyword_evidence
+from engine import (
+    MODEL_BASE_URL,
+    MODEL_ID,
+    MODEL_NAME,
+    MODEL_VERSION,
+    QUERY_INSTRUCTION,
+    article_text,
+    encoder,
+    keyword_evidence,
+)
 
 SPLITS = ("dev", "test")
 MODES = ("keyword", "semantic", "hybrid")
@@ -173,7 +182,7 @@ def markdown(result: dict, snapshot: dict, topics: dict, predictions: list[dict]
         f"- Фиксированный [снимок RSS]({link(args.snapshot)}) хранит нормализованные заголовки и описания, даты, URL статей и SHA-256 исходных XML. Взяты первые уникальные записи каждой ленты в её порядке (дедупликация по каноническому URL и нормализованному заголовку).",
         f"- Каждая статья поштучно размечена одним разметчиком по двум темам до расчёта сходства, по заголовку и описанию из RSS. Метки, пояснения к пограничным случаям и группы замеченных пересказов находятся в [разметке]({link(args.labels)}). Полные тексты по ссылкам не использовались.",
         f"- Внутри ленты статьи отсортированы по SHA-256 от `{SPLIT_SEED}:id` и распределены поочерёдно в dev/test. Замеченные пересказы одного сюжета отправлены в часть первой статьи группы. Разбиение по статьям, не по парам статья–тема.",
-        f"- Поле `both`. Keywords: точные ключи через запятую, режим `any`. Semantic: косинус между запросом темы и заголовком + описанием, по `engine.article_text`; батчи по {result['batch_size']}. Hybrid AND: те же точные ключи **и** тот же семантический запрос; у гибрида свой порог.",
+        f"- Поле `both`. Keywords: точные ключи через запятую, режим `any`. Semantic: GigaChat `{MODEL_ID}` кодирует запрос с инструкцией «{QUERY_INSTRUCTION}», а статью — без инструкции; score — косинус между запросом темы и `engine.article_text`, батчи по {result['batch_size']}. Hybrid AND: те же точные ключи **и** тот же семантический запрос; у гибрида свой порог.",
         "- Для semantic и hybrid независимо перебраны пороги от `0.10` до `1.00` с шагом `0.01`. Критерий на dev: максимум микро-F1 по всем парам статья–тема; при равенстве — точность, затем наибольший порог. Test оценён уже с зафиксированными порогами. Нулевой знаменатель даёт 0.",
         "",
         "| RSS-лента | Всего статей | Dev | Test |",
@@ -239,7 +248,7 @@ def markdown(result: dict, snapshot: dict, topics: dict, predictions: list[dict]
         "",
         "Это пилот на двух темах и коротком интервале. Тематические RSS обогащают выборку релевантными статьями; реальная доля таких статей в общей ленте будет иной. Один набор ручных меток не даёт оценки согласия разметчиков; близкие сюжеты могут оставаться. Разбиение не проверяет переносимость на другие даты и источники. Порог стоит перекалибровать на новом dev при смене темы, модели или поля.",
         "",
-        "Из корня `rss-radar`, с уже скачанной моделью, без сети:",
+        "Из корня `rss-radar`, с ключом `API_KEY` в `.env` и доступом к GigaChat API:",
         "",
         "```sh",
         ".venv/bin/python -B experiments/evaluate.py",
@@ -257,7 +266,7 @@ def main() -> None:
     parser.add_argument("--labels", type=Path, default=HERE / "labels.csv")
     parser.add_argument("--topics", type=Path, default=HERE / "topics.json")
     parser.add_argument("--out-dir", type=Path, default=HERE)
-    parser.add_argument("--batch-size", type=int, choices=range(1, 17), default=8, metavar="1–16")
+    parser.add_argument("--batch-size", type=int, choices=range(1, 65), default=32, metavar="1–64")
     args = parser.parse_args()
 
     snapshot, topics, labels = read_inputs(args.snapshot, args.labels, args.topics)
@@ -268,11 +277,6 @@ def main() -> None:
                 raise ValueError(f"{split}/{topic}: нужны примеры обоих классов")
 
     model = encoder()
-    model_paths = list(ARTIFACTS)
-    for relative in model_paths:
-        path = model.model_dir / relative
-        if not path.is_file() or path.stat().st_size == 0:
-            parser.error(f"Для офлайн-оценки скачайте модель заранее: отсутствует {path}")
     queries_text = [t["semantic_query"] for t in topics.values()]
     queries = np.concatenate([
         model.encode(queries_text[i : i + args.batch_size], "query")
@@ -294,10 +298,18 @@ def main() -> None:
     result = {
         "thresholds": thresholds, "batch_size": args.batch_size, "split_seed": SPLIT_SEED,
         "input_sha256": {name: digest(getattr(args, name)) for name in ("snapshot", "labels", "topics")},
-        "model": {"name": MODEL_NAME, "version": MODEL_VERSION,
-                  "sha256": {p: digest(model.model_dir / p) for p in model_paths}},
-        "runtime": {"python": platform.python_version(), "platform": platform.system(), "arch": platform.machine(),
-                    **{p: importlib.metadata.version(p) for p in ("numpy", "onnxruntime", "tokenizers")}},
+        "model": {
+            "name": MODEL_NAME,
+            "id": MODEL_ID,
+            "version": MODEL_VERSION,
+            "base_url": MODEL_BASE_URL,
+        },
+        "runtime": {
+            "python": platform.python_version(),
+            "platform": platform.system(),
+            "arch": platform.machine(),
+            **{p: importlib.metadata.version(p) for p in ("numpy", "openai", "python-dotenv")},
+        },
         "split_article_ids": {split: [a["id"] for a in articles] for split, articles in splits.items()},
         "split_source_counts": {split: dict(Counter(a["source"] for a in articles)) for split, articles in splits.items()},
         "metrics": scores, "dev_threshold_sweep": sweeps,

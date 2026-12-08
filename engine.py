@@ -1,53 +1,46 @@
 """Explainable keyword, semantic and hybrid filtering.
 
-The semantic engine uses the ONNX export of multilingual-e5-large.  Model
-files are downloaded lazily into ``models/multilingual-e5-large`` on the first
-semantic request, so a keyword-only installation remains usable offline.
+Semantic vectors are produced by the GigaChat embeddings API
+(``ai-sage/Giga-Embeddings-instruct-480M``).  The model is remote, so there is no
+local ONNX runtime or downloaded model: a key from ``.env`` and network access
+are enough.  Vectors are cached in SQLite by ``server.py``.
 """
 
 from __future__ import annotations
 
-import hashlib
+import os
 import re
-import ssl
-import tempfile
 import threading
 import unicodedata
-import urllib.request
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
-import certifi
 import numpy as np
 
-MODEL_NAME = "multilingual-e5-large · ONNX"
-MODEL_REPOSITORY = "Xenova/multilingual-e5-large"
-MODEL_REVISION = "00fc3aeb3dbb95842de2ac1961d33c6319acf57b"
-MODEL_VERSION = f"multilingual-e5-large-int8:{MODEL_REVISION[:8]}:v1"
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - requirements.txt installs python-dotenv
+    load_dotenv = None
+
+BASE_DIR = Path(__file__).resolve().parent
+if load_dotenv is not None:
+    load_dotenv(BASE_DIR / ".env")
+
+MODEL_NAME = "Giga-Embeddings-instruct-480M"
+MODEL_ID = "ai-sage/Giga-Embeddings-instruct-480M"
+MODEL_BASE_URL = os.environ.get(
+    "GIGACHAT_BASE_URL", "https://foundation-models.api.cloud.ru/v1"
+)
+MODEL_VERSION = "giga-embeddings-instruct-480m:v1"
 MODEL_DIMENSION = 1024
-MAX_LENGTH = 512
-BATCH_SIZE = 8
-ARTIFACTS = {
-    "tokenizer.json": "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626",
-    "onnx/model_quantized.onnx": "0a8d65db9a36f810ba5da15249f13145fcdc7890e6656f1fd38cd8b7c4db1fca",
-}
+QUERY_INSTRUCTION = "Дан поисковый запрос, найди релевантные новостные статьи"
+BATCH_SIZE = 32
+REQUEST_TIMEOUT = 60.0
 
 
 class SemanticModelError(RuntimeError):
-    """Raised when the ONNX model or its runtime cannot be loaded."""
-
-
-
-def file_sha256(path: Path) -> str:
-    """Return a SHA-256 digest without loading a large model file into memory."""
-
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        while chunk := file.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
-
+    """Raised when the embedding API is not configured or unavailable."""
 
 
 def clean(value: str) -> str:
@@ -89,133 +82,114 @@ def keyword_evidence(article: dict, rule: dict) -> tuple[bool, list[dict]]:
     return is_match, evidence
 
 
-class E5Encoder:
-    """Small adapter around tokenizer.json and the ONNX E5 encoder."""
+def api_key() -> str:
+    """Return the configured GigaChat key without ever logging it."""
 
-    def __init__(self, model_dir: Path):
-        self.model_dir = Path(model_dir)
-        self._tokenizer = None
-        self._session = None
-        self._load_lock = threading.Lock()
+    for name in ("API_KEY", "GIGACHAT_API_KEY"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    raise SemanticModelError(
+        "Не задан ключ GigaChat API. Добавьте API_KEY=... в .env рядом с server.py "
+        "или экспортируйте переменную окружения API_KEY."
+    )
+
+
+def _normalize(vectors: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    return (vectors / np.maximum(norms, 1e-12)).astype(np.float32)
+
+
+class GigaChatEncoder:
+    """Small adapter around the OpenAI-compatible GigaChat embeddings API."""
+
+    def __init__(
+        self,
+        client=None,
+        model_id: str = MODEL_ID,
+        base_url: str = MODEL_BASE_URL,
+        dimension: int = MODEL_DIMENSION,
+    ):
+        self._client = client
+        self._client_lock = threading.Lock()
+        self.model_id = model_id
+        self.base_url = base_url
+        self.dimension = dimension
 
     @property
     def loaded(self) -> bool:
-        return self._session is not None
+        return self._client is not None
 
-    def _download(self, relative_path: str) -> Path:
-        destination = self.model_dir / relative_path
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.is_file() and destination.stat().st_size > 0:
-            digest = file_sha256(destination)
-            if digest != ARTIFACTS[relative_path]:
-                raise SemanticModelError(f"Контрольная сумма модели не совпала: {relative_path}")
-            return destination
+    def _get_client(self):
+        if self._client is not None:
+            return self._client
+        with self._client_lock:
+            if self._client is None:
+                try:
+                    from openai import OpenAI
+                except ImportError as exc:  # pragma: no cover - bad install
+                    raise SemanticModelError(
+                        "Для семантического поиска нужен пакет openai. "
+                        "Запустите ./start.sh для установки requirements.txt."
+                    ) from exc
+                self._client = OpenAI(
+                    api_key=api_key(),
+                    base_url=self.base_url,
+                    timeout=REQUEST_TIMEOUT,
+                )
+        return self._client
 
-        url = f"https://huggingface.co/{MODEL_REPOSITORY}/resolve/{MODEL_REVISION}/{relative_path}"
-        context = ssl.create_default_context(cafile=certifi.where())
-        request = urllib.request.Request(
-            url,
-            headers={"User-Agent": "RSSRadar/2.0", "Accept": "application/octet-stream"},
-        )
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=destination.parent, delete=False, suffix=".part"
-        ) as temporary:
-            temporary_path = Path(temporary.name)
-            try:
-                with urllib.request.urlopen(request, timeout=120, context=context) as response:
-                    while chunk := response.read(1024 * 1024):
-                        temporary.write(chunk)
-                temporary.flush()
-                digest = file_sha256(temporary_path)
-                if digest != ARTIFACTS[relative_path]:
-                    raise SemanticModelError(f"Контрольная сумма модели не совпала: {relative_path}")
-                temporary_path.replace(destination)
-            except Exception:
-                temporary_path.unlink(missing_ok=True)
-                raise
-        return destination
-
-    def _load(self) -> None:
-        with self._load_lock:
-            if not self.loaded:
-                self._load_artifacts()
-
-    def _load_artifacts(self) -> None:
+    def _request(self, texts: list[str]) -> np.ndarray:
         try:
-            import onnxruntime as ort
-            from tokenizers import Tokenizer
-        except ImportError as exc:  # pragma: no cover - exercised on bad installs
-            raise SemanticModelError(
-                "Для семантического поиска нужны зависимости onnxruntime и tokenizers. "
-                "Запустите ./start.sh для установки requirements.txt."
-            ) from exc
-
-        try:
-            tokenizer_path = self._download("tokenizer.json")
-            model_path = self._download("onnx/model_quantized.onnx")
-            tokenizer = Tokenizer.from_file(str(tokenizer_path))
-            tokenizer.enable_truncation(max_length=MAX_LENGTH)
-            self._tokenizer = tokenizer
-            self._session = ort.InferenceSession(
-                str(model_path), providers=["CPUExecutionProvider"]
+            response = self._get_client().embeddings.create(
+                model=self.model_id,
+                input=texts,
             )
+        except SemanticModelError:
+            raise
         except Exception as exc:
-            self._tokenizer = None
-            self._session = None
             raise SemanticModelError(
-                "Не удалось загрузить multilingual-e5-large (ONNX). "
-                "Проверьте доступ к Hugging Face и перезапустите сервер."
+                "Не удалось получить embeddings от GigaChat API. "
+                "Проверьте ключ, баланс и доступ к foundation-models.api.cloud.ru."
             ) from exc
 
-    @staticmethod
-    def _mean_pool(output: np.ndarray, attention_mask: np.ndarray) -> np.ndarray:
-        if output.ndim == 2:
-            vectors = output.astype(np.float32)
-        else:
-            mask = attention_mask[..., None].astype(np.float32)
-            vectors = (output.astype(np.float32) * mask).sum(axis=1)
-            vectors /= np.maximum(mask.sum(axis=1), 1e-9)
-        vectors /= np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
-        return vectors.astype(np.float32)
+        data = sorted(response.data, key=lambda item: item.index)
+        if len(data) != len(texts):
+            raise SemanticModelError("GigaChat API вернул неверное число векторов.")
+        vectors = np.asarray([item.embedding for item in data], dtype=np.float32)
+        if vectors.ndim != 2 or vectors.shape != (len(texts), self.dimension):
+            raise SemanticModelError(
+                f"GigaChat API вернул вектор неожиданной размерности: "
+                f"ожидалось {self.dimension}."
+            )
+        return _normalize(vectors)
 
-    def encode(self, texts: Iterable[str], prefix: str) -> np.ndarray:
-        """Encode texts with E5's ``query:`` or ``passage:`` prefix."""
+    def format_query(self, text: str) -> str:
+        """Apply the instruction format the model was trained with."""
 
-        self._load()
+        return f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}"
+
+    def encode(self, texts: Iterable[str], kind: str) -> np.ndarray:
+        """Encode ``query`` or ``passage`` texts, returning unit vectors."""
+
+        if kind not in ("query", "passage"):
+            raise ValueError(f"Неизвестный тип текста: {kind}")
         prepared = list(texts)
         if not prepared:
-            return np.empty((0, MODEL_DIMENSION), dtype=np.float32)
-        if len(prepared) > BATCH_SIZE:
-            return np.concatenate(
-                [
-                    self.encode(prepared[start : start + BATCH_SIZE], prefix)
-                    for start in range(0, len(prepared), BATCH_SIZE)
-                ],
-                axis=0,
-            )
-        prepared = [f"{prefix}: {text}" for text in prepared]
+            return np.empty((0, self.dimension), dtype=np.float32)
 
-        encodings = [self._tokenizer.encode(text) for text in prepared]
-        width = max(len(item.ids) for item in encodings)
-        input_ids = np.zeros((len(encodings), width), dtype=np.int64)
-        attention_mask = np.zeros((len(encodings), width), dtype=np.int64)
-        token_type_ids = np.zeros((len(encodings), width), dtype=np.int64)
-        for row, encoding in enumerate(encodings):
-            length = len(encoding.ids)
-            input_ids[row, :length] = encoding.ids
-            attention_mask[row, :length] = encoding.attention_mask
-            if encoding.type_ids:
-                token_type_ids[row, :length] = encoding.type_ids
-
-        available_inputs = {item.name for item in self._session.get_inputs()}
-        inputs = {
-            "input_ids": input_ids,
-            "attention_mask": attention_mask,
-        }
-        if "token_type_ids" in available_inputs:
-            inputs["token_type_ids"] = token_type_ids
-        output = self._session.run(None, inputs)[0]
-        return self._mean_pool(output, attention_mask)
+        formatted = [
+            self.format_query(text) if kind == "query" else text for text in prepared
+        ]
+        result = np.zeros((len(formatted), self.dimension), dtype=np.float32)
+        for start in range(0, len(formatted), BATCH_SIZE):
+            batch = formatted[start : start + BATCH_SIZE]
+            indexes = [i for i, text in enumerate(batch) if text.strip()]
+            if not indexes:
+                continue
+            vectors = self._request([batch[i] for i in indexes])
+            result[start + np.asarray(indexes)] = vectors
+        return result
 
     def embed_query(self, text: str) -> np.ndarray:
         return self.encode([text], "query")[0]
@@ -225,11 +199,10 @@ class E5Encoder:
 
 
 @lru_cache(maxsize=1)
-def encoder(model_dir: str | None = None) -> E5Encoder:
+def encoder() -> GigaChatEncoder:
     """Return the process-wide lazy encoder."""
 
-    base = Path(model_dir or Path(__file__).resolve().parent / "models" / "multilingual-e5-large")
-    return E5Encoder(base)
+    return GigaChatEncoder()
 
 
 

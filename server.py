@@ -40,6 +40,7 @@ except ImportError:  # pragma: no cover - requirements.txt installs certifi
 
 from engine import (
     MODEL_DIMENSION,
+    MODEL_NAME,
     MODEL_VERSION,
     SemanticModelError,
     article_text,
@@ -55,7 +56,12 @@ REFRESH_REQUESTED = threading.Event()
 MAX_FEED_BYTES = 2_000_000
 MAX_REQUEST_BYTES = 100_000
 SEMANTIC_KINDS = ("semantic", "hybrid")
-DEFAULT_THRESHOLDS = {"semantic": 0.78, "hybrid": 0.77}
+DEFAULT_THRESHOLDS = {"semantic": 0.21, "hybrid": 0.21}
+# Version string written by the previous multilingual-e5 build.  It is kept only
+# as a data label so legacy per-article vectors migrate without being mistaken
+# for GigaChat vectors.
+LEGACY_E5_MODEL_VERSION = "multilingual-e5-large-int8:00fc3aeb:v1"
+EMBEDDING_LOCK = threading.Lock()
 
 DEFAULT_SOURCES = (
     ("https://ria.ru/export/rss2/archive/index.xml", "РИА Новости"),
@@ -588,13 +594,15 @@ def _migrate_legacy_embeddings(connection: sqlite3.Connection) -> None:
             if f"embedding_{field}" in columns
         ]
         selected = ", ".join(
-            ["id", "title", "description"] + [f"embedding_{field}" for field in fields]
+            ["id", "title", "description", "embedding_model"]
+            + [f"embedding_{field}" for field in fields]
         )
-        rows = connection.execute(
-            f"SELECT {selected} FROM articles WHERE embedding_model=?",
-            (MODEL_VERSION,),
-        ).fetchall()
+        rows = connection.execute(f"SELECT {selected} FROM articles").fetchall()
         for row in rows:
+            # Preserve the model that actually produced these vectors.  Legacy
+            # rows came from multilingual-e5; the new build must never relabel
+            # them as its own GigaChat vectors.
+            model_name = row["embedding_model"] or LEGACY_E5_MODEL_VERSION
             texts = {
                 "title": row["title"] or "",
                 "description": row["description"] or "",
@@ -608,7 +616,7 @@ def _migrate_legacy_embeddings(connection: sqlite3.Connection) -> None:
                            VALUES(?,?,?,?)""",
                         (
                             embedding_key("passage", texts[field]),
-                            MODEL_VERSION,
+                            model_name,
                             vector,
                             MODEL_DIMENSION,
                         ),
@@ -622,12 +630,13 @@ def _migrate_legacy_embeddings(connection: sqlite3.Connection) -> None:
     ).fetchone()
     if legacy_filters:
         rows = connection.execute(
-            """SELECT filters.query AS query,filter_embeddings.vector AS vector
+            """SELECT filters.query AS query,filter_embeddings.vector AS vector,
+                      filter_embeddings.model AS model
                FROM filter_embeddings
                JOIN filters ON filters.id=filter_embeddings.filter_id
-               WHERE filter_embeddings.model=? AND filter_embeddings.dimension=?
+               WHERE filter_embeddings.dimension=?
                  AND length(filter_embeddings.vector)=?""",
-            (MODEL_VERSION, MODEL_DIMENSION, MODEL_DIMENSION * 4),
+            (MODEL_DIMENSION, MODEL_DIMENSION * 4),
         ).fetchall()
         for row in rows:
             connection.execute(
@@ -635,7 +644,7 @@ def _migrate_legacy_embeddings(connection: sqlite3.Connection) -> None:
                    VALUES(?,?,?,?)""",
                 (
                     embedding_key("query", row["query"]),
-                    MODEL_VERSION,
+                    row["model"] or LEGACY_E5_MODEL_VERSION,
                     row["vector"],
                     MODEL_DIMENSION,
                 ),
@@ -686,22 +695,43 @@ def ensure_semantic_cache(rows, rules):
             article_vectors[row["id"]] = vectors
 
     computed_queries = {}
-    if missing_queries:
-        keys = list(missing_queries)
-        vectors = encoder().encode([missing_queries[key] for key in keys], "query")
-        with db() as connection:
-            for key, vector in zip(keys, vectors):
-                put_embedding(connection, key, vector)
-                computed_queries[key] = vector
-
     computed_articles = {}
-    if missing_articles:
-        keys = list(missing_articles)
-        vectors = encoder().embed_passages([missing_articles[key] for key in keys])
-        with db() as connection:
-            for key, vector in zip(keys, vectors):
-                put_embedding(connection, key, vector)
-                computed_articles[key] = vector
+    if missing_queries or missing_articles:
+        # The remote API is shared and billable.  Serialize cache misses and
+        # re-check the database so concurrent state requests do not embed the
+        # same text twice.
+        with EMBEDDING_LOCK:
+            with db() as connection:
+                for key in list(missing_queries):
+                    vector = get_embedding(connection, key)
+                    if vector is not None:
+                        computed_queries[key] = vector
+                        del missing_queries[key]
+                for key in list(missing_articles):
+                    vector = get_embedding(connection, key)
+                    if vector is not None:
+                        computed_articles[key] = vector
+                        del missing_articles[key]
+
+            if missing_queries:
+                keys = list(missing_queries)
+                vectors = encoder().encode(
+                    [missing_queries[key] for key in keys], "query"
+                )
+                with db() as connection:
+                    for key, vector in zip(keys, vectors):
+                        put_embedding(connection, key, vector)
+                        computed_queries[key] = vector
+
+            if missing_articles:
+                keys = list(missing_articles)
+                vectors = encoder().embed_passages(
+                    [missing_articles[key] for key in keys]
+                )
+                with db() as connection:
+                    for key, vector in zip(keys, vectors):
+                        put_embedding(connection, key, vector)
+                        computed_articles[key] = vector
 
     for rule in semantic_rules:
         key = embedding_key("query", rule["query"])
@@ -1011,8 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
             "semantic_error": semantic_error,
             "thresholds": DEFAULT_THRESHOLDS,
             "model": {
-                "name": "multilingual-e5-large",
-                "runtime": "ONNX Runtime",
+                "name": MODEL_NAME,
+                "runtime": "GigaChat API",
                 "cache": "SQLite: embeddings(key, model_name)",
                 "version": MODEL_VERSION,
             },
@@ -1242,7 +1272,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--prepare-model", action="store_true", help="Download and verify the E5 model, then exit")
+    parser.add_argument("--prepare-model", action="store_true", help="Check GigaChat embeddings access, then exit")
     args = parser.parse_args()
     if args.prepare_model:
         try:

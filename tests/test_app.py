@@ -6,10 +6,64 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import engine
 import server
-from engine import MODEL_DIMENSION, match
+from engine import (
+    MODEL_DIMENSION,
+    MODEL_ID,
+    QUERY_INSTRUCTION,
+    GigaChatEncoder,
+    match,
+)
+
+
+def fake_vector(text):
+    """Deterministic 1024-d vector for offline semantic tests."""
+
+    value = text.casefold()
+    vector = np.zeros(MODEL_DIMENSION, dtype=np.float32)
+    groups = (
+        ("космос", "ракет", "спутник", "орбит"),
+        ("пирог", "яблочн", "рецепт"),
+        ("искусствен", "ии", "модел", "технолог", "модерац"),
+    )
+    for index, words in enumerate(groups):
+        if any(word in value for word in words):
+            vector[index] = 1.0
+            break
+    else:
+        vector[3] = 1.0
+    return vector
+
+
+class FakeEncoder:
+    def __init__(self):
+        self.query_calls = []
+        self.passage_calls = []
+
+    def embed_query(self, text):
+        self.query_calls.append(text)
+        return fake_vector(text)
+
+    def embed_passages(self, texts):
+        texts = list(texts)
+        self.passage_calls.extend(texts)
+        if not texts:
+            return np.empty((0, MODEL_DIMENSION), dtype=np.float32)
+        return np.stack([fake_vector(text) for text in texts])
+
+    def encode(self, texts, kind):
+        texts = list(texts)
+        if kind == "query":
+            return np.stack([self.embed_query(text) for text in texts])
+        return self.embed_passages(texts)
+
 
 
 def rule(**overrides):
@@ -43,32 +97,66 @@ class Engines(unittest.TestCase):
             )
         )
 
-    def test_semantic_onnx_and_hybrid(self):
+    def test_semantic_and_hybrid(self):
         semantic = rule(
             name="Космос",
             kind="semantic",
             query="космос",
             threshold=0.78,
         )
-        self.assertIsNotNone(
-            match({"title": "Ракета вывела спутник на орбиту", "description": ""}, semantic)
-        )
-        self.assertIsNone(
-            match({"title": "Рецепт яблочного пирога", "description": ""}, semantic)
-        )
-        hybrid = rule(
-            name="ИИ и модели",
-            kind="hybrid",
-            query="разработка технологий искусственного интеллекта",
-            keywords="ИИ",
-            threshold=0.77,
-        )
-        self.assertIsNotNone(
-            match(
-                {"title": "Локальная модель ИИ для модерации", "description": "Технология помогает редактору."},
-                hybrid,
+        with patch.object(engine, "encoder", return_value=FakeEncoder()):
+            self.assertIsNotNone(
+                match({"title": "Ракета вывела спутник на орбиту", "description": ""}, semantic)
             )
+            self.assertIsNone(
+                match({"title": "Рецепт яблочного пирога", "description": ""}, semantic)
+            )
+            hybrid = rule(
+                name="ИИ и модели",
+                kind="hybrid",
+                query="разработка технологий искусственного интеллекта",
+                keywords="ИИ",
+                threshold=0.77,
+            )
+            self.assertIsNotNone(
+                match(
+                    {"title": "Локальная модель ИИ для модерации", "description": "Технология помогает редактору."},
+                    hybrid,
+                )
+            )
+
+    def test_gigachat_encoder_formats_query_and_normalizes(self):
+        class Embeddings:
+            def __init__(self):
+                self.calls = []
+
+            def create(self, model, input):
+                self.calls.append((model, list(input)))
+                data = [
+                    SimpleNamespace(
+                        index=index,
+                        embedding=[3.0] + [0.0] * (MODEL_DIMENSION - 1),
+                    )
+                    for index in range(len(input))
+                ]
+                return SimpleNamespace(data=data)
+
+        client = SimpleNamespace(embeddings=Embeddings())
+        model = GigaChatEncoder(client=client)
+
+        query = model.embed_query("космос")
+        self.assertEqual(len(client.embeddings.calls), 1)
+        used_model, inputs = client.embeddings.calls[0]
+        self.assertEqual(used_model, MODEL_ID)
+        self.assertEqual(
+            inputs, [f"Instruct: {QUERY_INSTRUCTION}\nQuery: космос"]
         )
+        self.assertAlmostEqual(float(np.linalg.norm(query)), 1.0, places=5)
+
+        model.embed_passages(["", "Спутник на орбите"])
+        used_model, inputs = client.embeddings.calls[1]
+        self.assertEqual(used_model, MODEL_ID)
+        self.assertEqual(inputs, ["Спутник на орбите"])
 
     def test_feed_parser(self):
         result = server.parse_feed(
@@ -154,9 +242,20 @@ class Integration(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.old_db = server.DB
         server.DB = Path(self.tmp.name) / "test.db"
+        self.fake_encoder = FakeEncoder()
+        self.server_encoder = patch.object(
+            server, "encoder", return_value=self.fake_encoder
+        )
+        self.engine_encoder = patch.object(
+            engine, "encoder", return_value=self.fake_encoder
+        )
+        self.server_encoder.start()
+        self.engine_encoder.start()
         server.init()
 
     def tearDown(self):
+        self.server_encoder.stop()
+        self.engine_encoder.stop()
         server.DB = self.old_db
         self.tmp.cleanup()
 
@@ -442,12 +541,12 @@ class Integration(unittest.TestCase):
                 """INSERT INTO articles(id,source_id,guid,title,description,
                        embedding_title,embedding_description,embedding_both,embedding_model)
                    VALUES(1,1,'g1','Спутник','Орбита',?,?,?,?)""",
-                (vector, vector, vector, server.MODEL_VERSION),
+                (vector, vector, vector, server.LEGACY_E5_MODEL_VERSION),
             )
             connection.execute(
                 """INSERT INTO filter_embeddings(filter_id,vector,model,dimension)
                    VALUES(1,?,?,?)""",
-                (vector, server.MODEL_VERSION, MODEL_DIMENSION),
+                (vector, server.LEGACY_E5_MODEL_VERSION, MODEL_DIMENSION),
             )
 
         server.DB = legacy
@@ -476,7 +575,8 @@ class Integration(unittest.TestCase):
         for row in rows:
             self.assertEqual(len(row["vector"]), MODEL_DIMENSION * 4)
             self.assertEqual(row["dimension"], MODEL_DIMENSION)
-            self.assertEqual(row["model_name"], server.MODEL_VERSION)
+            self.assertEqual(row["model_name"], server.LEGACY_E5_MODEL_VERSION)
+            self.assertNotEqual(row["model_name"], server.MODEL_VERSION)
 
 
 if __name__ == "__main__":

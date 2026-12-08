@@ -29,7 +29,7 @@
           новости и объясняет каждое совпадение.
         </p>
         <div class="deck-labels">
-          <span>Ключевые слова</span><span>multilingual-e5-large</span
+          <span>Ключевые слова</span><span>Giga-Embeddings</span
           ><span>Гибрид AND</span><span>Профили без аутентификации</span>
         </div>
       </section>
@@ -87,11 +87,11 @@
       </section>
       <section class="slide" id="4" aria-labelledby="slide-4" tabindex="-1">
         <span class="eyebrow">03 / НЕЙРОСЕТЕВАЯ СЕМАНТИКА</span>
-        <h1 id="slide-4">multilingual-e5-large: нейросетевая семантика</h1>
+        <h1 id="slide-4">Giga-Embeddings: нейросетевая семантика</h1>
         <ol class="pipeline compact-pipeline">
-          <li><b>query / passage</b><small>E5-префиксы</small></li>
-          <li><b>ONNX Runtime</b><small>CPU, 1024 измерения</small></li>
-          <li><b>Mean pooling</b><small>Нормированный embedding</small></li>
+          <li><b>Instruct + Query</b><small>документ без префикса</small></li>
+          <li><b>GigaChat API</b><small>1024 измерения</small></li>
+          <li><b>L2-нормализация</b><small>Нормированный embedding</small></li>
           <li><b>Косинус</b><small>score ≥ threshold</small></li>
         </ol>
         <div class="deck-example">
@@ -121,7 +121,7 @@
             <span class="eyebrow">ТЕМА</span>
             <h2>Разработка ИИ</h2>
             <p>
-              multilingual-e5-large отсеивает нерелевантное упоминание. Политика
+              Giga-Embeddings отсеивает нерелевантное упоминание. Политика
               гибрида — AND.
             </p>
           </div>
@@ -142,23 +142,23 @@
         <div class="slide-grid">
           <div class="deck-example">
             <span class="eyebrow">DEV</span>
-            <h2>semantic 0.78</h2>
+            <h2>semantic 0.21</h2>
             <p>
-              Гибрид AND 0.77. Перебор от 0.10 до 1.00 с шагом 0.01; критерий —
+              Гибрид AND 0.21. Перебор от 0.10 до 1.00 с шагом 0.01; критерий —
               максимальный микро-F1 на dev.
             </p>
           </div>
           <div class="deck-example">
             <span class="eyebrow">TEST</span>
-            <h2>hybrid F1 0.846</h2>
+            <h2>hybrid F1 0.957</h2>
             <p>
-              Keyword: 0.846, semantic: 0.500, hybrid: 0.846. Это пилотная
+              Keyword: 0.846, semantic: 0.786, hybrid: 0.957. Это пилотная
               оценка, а не универсальная гарантия.
             </p>
           </div>
         </div>
         <div class="slide-note">
-          Повтор запускается без сети:
+          Повтор требует ключ API_KEY в .env:
           <code>.venv/bin/python -B experiments/evaluate.py</code>.
         </div>
       </section>
@@ -197,7 +197,7 @@
             раскрыть «Почему в ленте».
           </li>
           <li>
-            Добавить semantic-фильтр с порогом 0.78 и hybrid с ключами и темой.
+            Добавить semantic-фильтр с порогом 0.21 и hybrid с ключами и темой.
           </li>
           <li>Переключить профиль и показать независимость настроек.</li>
           <li>
